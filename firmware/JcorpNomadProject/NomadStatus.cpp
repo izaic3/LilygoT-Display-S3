@@ -1,5 +1,6 @@
 // NomadStatus.cpp - the status pages (see NomadStatus.h).
 #include "NomadStatus.h"
+#include "NomadBoard.h"
 #include <string.h>
 #include <stdio.h>
 #include <strings.h>
@@ -33,7 +34,6 @@ LV_IMG_DECLARE(nomad_icon_k_workshop);
 LV_IMG_DECLARE(nomad_icon_k_translate);
 LV_IMG_DECLARE(nomad_icon_k_files);
 LV_IMG_DECLARE(nomad_icon_k_other);
-LV_IMG_DECLARE(ui_img_1859342711);   // Nomad's logo from the main screen
 
 // The pages' dark theme (SD_Card_Template/master.css, body.dark and :root)
 #define C_BG        0x071226   // --bg
@@ -46,11 +46,9 @@ LV_IMG_DECLARE(ui_img_1859342711);   // Nomad's logo from the main screen
 #define C_INFO      0x17a2b8   // --info
 #define C_SECONDARY 0x6c757d   // --secondary
 
-static const int SW = 172, SH = 320;
+static const int SW = NomadBoard::kPanelWidth, SH = NomadBoard::kPanelHeight;
 static const int ICON = 112;
 static const int ICON_COMPACT = 80;        // pages with a big number
-static const int LOGO_ZOOM = 358;            // 1.4x of the 83 x 110 logo
-static const int LOGO_H = 154;
 static const int BAR_X = 12, BAR_W = 148, BAR_H = 18, BAR_Y = 262;
 static const int SLIDE_W = 44;
 static const int TEXT_W = 164;
@@ -87,7 +85,7 @@ static const uint32_t s_kindColor[SK_COUNT] = {
 };
 
 // icon layout
-static lv_obj_t *s_root, *s_body, *s_curtain, *s_icon, *s_logo, *s_col, *s_title, *s_detail, *s_big, *s_foot;
+static lv_obj_t *s_root, *s_body, *s_curtain, *s_icon, *s_col, *s_title, *s_detail, *s_big, *s_foot;
 static lv_obj_t *s_bar, *s_track, *s_slide;
 // ring layout
 static lv_obj_t *s_ring, *s_ringDial, *s_ringBig, *s_ringSub, *s_ringTitle;
@@ -126,6 +124,7 @@ static lv_color_t toneColor(uint8_t tone) {
 static const lv_img_dsc_t *iconImage(uint8_t icon) {
   switch (icon) {
     case SI_CARD:     return &nomad_icon_card;
+    case SI_LOGO:
     case SI_FOLDER:   return &nomad_icon_folder;
     case SI_REFRESH:  return &nomad_icon_refresh;
     case SI_USB:      return &nomad_icon_usb;
@@ -249,10 +248,6 @@ extern "C" void statusInit(void) {
   // icon layout
   s_icon = lv_img_create(s_body);
   lv_obj_set_style_img_recolor_opa(s_icon, LV_OPA_COVER, 0);
-  s_logo = lv_img_create(s_body);
-  lv_img_set_src(s_logo, &ui_img_1859342711);
-  lv_img_set_zoom(s_logo, LOGO_ZOOM);
-  lv_img_set_antialias(s_logo, true);
 
   s_col = plainObj(s_body);
   lv_obj_set_size(s_col, TEXT_W, LV_SIZE_CONTENT);
@@ -370,7 +365,6 @@ static void gbText(char *out, size_t n, uint32_t mb) {
 
 // ---- the icon layout ----
 static void showIconLayout(const StatusMsg *m, bool first) {
-  const bool logo = m->icon == SI_LOGO;
   const lv_color_t color = toneColor(m->tone);
   const bool textChanged = first || s_cur.segN || m->icon != s_cur.icon || m->tone != s_cur.tone ||
                            strcmp(m->title, s_cur.title) || strcmp(m->detail, s_cur.detail) ||
@@ -382,8 +376,7 @@ static void showIconLayout(const StatusMsg *m, bool first) {
   if (textChanged) {
     if (first || s_cur.segN || m->icon != s_cur.icon || m->tone != s_cur.tone) {
       const lv_img_dsc_t *img = iconImage(m->icon);
-      setHidden(s_logo, !logo);
-      setHidden(s_icon, logo || !img);
+      setHidden(s_icon, !img);
       if (img) lv_img_set_src(s_icon, img);
       lv_obj_set_style_img_recolor(s_icon, color, 0);
       lv_obj_set_style_bg_color(s_bar, color, LV_PART_MAIN);
@@ -428,14 +421,13 @@ static void showIconLayout(const StatusMsg *m, bool first) {
     // pages with a big number take the smaller drawing of their icon, where there is one
     const bool compact = m->big[0] != 0 && m->icon == SI_FOLDER;
     if (iconImage(m->icon)) lv_img_set_src(s_icon, compact ? &nomad_icon_folder_80 : iconImage(m->icon));
-    const int iconH = logo ? LOGO_H : (iconImage(m->icon) ? (compact ? ICON_COMPACT : ICON) : 0);
+    const int iconH = iconImage(m->icon) ? (compact ? ICON_COMPACT : ICON) : 0;
     const int gap = iconH ? 14 : 0;
     // the icon in the same place on every page; only a page with no icon centres its text
-    int top = iconH ? (logo ? ICON_TOP - 12 : ICON_TOP) : (bottom - colH) / 2;
+    int top = iconH ? ICON_TOP : (bottom - colH) / 2;
     if (top + iconH + gap + colH > bottom) top = bottom - (iconH + gap + colH);
     if (top < 6) top = 6;
-    if (logo) lv_obj_set_pos(s_logo, (SW - 83) / 2, top + (LOGO_H - 110) / 2);
-    else lv_obj_set_pos(s_icon, (SW - iconH) / 2, top);
+    lv_obj_set_pos(s_icon, (SW - iconH) / 2, top);
     lv_obj_set_pos(s_col, (SW - TEXT_W) / 2, top + iconH + gap);
   }
 
@@ -530,7 +522,7 @@ static void applyMsg(const StatusMsg *m) {
   const bool ring = m->segN > 0;
   if (first || ring != (s_cur.segN > 0)) {
     setHidden(s_ring, !ring);
-    lv_obj_t *const iconParts[] = { s_icon, s_logo, s_col, s_bar, s_track, s_foot };
+    lv_obj_t *const iconParts[] = { s_icon, s_col, s_bar, s_track, s_foot };
     if (ring) for (lv_obj_t *o : iconParts) setHidden(o, true);
   }
   if (ring) showRingLayout(m, first);

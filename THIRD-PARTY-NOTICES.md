@@ -11,6 +11,7 @@ Compiled into the firmware image.
 | Component | Version | Licence |
 |---|---|---|
 | [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) | 3.3.3 | LGPL-2.1 |
+| [LilyGO T-Display-S3 factory example](https://github.com/Xinyuan-LilyGO/T-Display-S3/tree/main/examples/factory) (LCD register values) | | [MIT](tools/screen/LILYGO-LICENSE) |
 | [ESP-IDF](https://github.com/espressif/esp-idf) (via the Arduino core) | as bundled | Apache-2.0 |
 | [ESP Async WebServer](https://github.com/ESP32Async/ESPAsyncWebServer) (`firmware/JcorpNomadProject/src/AsyncWebServer/`, with Nomad's request limits, licence text and changes beside it) | 3.12.1 | LGPL-3.0 |
 | SHA-1 backport inside it (`src/AsyncWebServer/BackPort_SHA1Builder.*`), from mbed TLS / Espressif | | Apache-2.0 |
@@ -61,7 +62,7 @@ sit with Nomad's GPL.
 Bundled inside the files above, under their own licences: core-js (MIT) and localForage
 (Apache-2.0) in `epub.min.js`, rangetouch and loadjs (MIT) in `plyr.min.js`.
 
-## Sample content included in the card template
+## Upstream sample content and game assets
 
 | Content | Source | Licence |
 |---|---|---|
@@ -72,3 +73,5 @@ Bundled inside the files above, under their own licences: core-js (MIT) and loca
 | The Bach Aria recordings in `Music/` | [Musopen](https://musopen.org) | Public domain |
 | `Games/Toolkit.png` photo | Jonas Bergsten, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Swiss_army_knife_open_20050612_(cropped).jpg) | Public domain |
 | `Games/Watch Together.png` photo | Sven Scheuermeier ([Unsplash](https://unsplash.com/@sveninho)), [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Vintage_television_(Unsplash).jpg) | CC0 |
+
+The LilyGO template omits the upstream Wikipedia, map, book and music samples. The packaged Freedoom game includes [its license](SD_Card_Template/Games/Freedoom-COPYING.txt).

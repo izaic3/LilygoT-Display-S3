@@ -1,4 +1,4 @@
 #pragma once
 
-void usb_setup();
+bool usb_setup();
 void usb_loop();

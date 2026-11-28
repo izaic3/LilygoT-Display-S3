@@ -44,18 +44,9 @@
 #include "NomadFirmwareKey.h"
 #endif
 
-// which board this firmware drives: an image for another one is refused (a USB-C image
-// on a USB-A board runs fine with a dark screen, which no self-test can see)
+// Separate from all upstream hardware IDs, even when update code is built in.
 #ifndef NOMAD_BOARD_ID
-#if defined(NOMAD_BOARD_P4_NANO)
-#define NOMAD_BOARD_ID "p4-nano"
-#elif defined(CONFIG_IDF_TARGET_ESP32P4)
-#define NOMAD_BOARD_ID "p4-wifi6"
-#elif BOARD_USB_C
-#define NOMAD_BOARD_ID "s3-usbc"
-#else
-#define NOMAD_BOARD_ID "s3-usba"
-#endif
+#define NOMAD_BOARD_ID "lilygo-t-display-s3"
 #endif
 // Test builds only: NOMAD_FW_BENCH=1 pulls from a test machine on the hotspot, and
 // NOMAD_FW_BENCH_FAIL=1/2/3 makes the new image crash, hang, or fail its self-test, to test

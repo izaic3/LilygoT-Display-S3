@@ -45,8 +45,9 @@ extern "C" void mainInit(void) {
   lv_img_set_src(ui_Image2, &nomad_icon_wifi_35);
   tint(ui_Image1);
   tint(ui_Image2);
+  tint(ui_Image3);
 
-  // the QR code in the tree's place, white tile so phones read it on the dark page
+  // the QR code in the folder icon's place, white tile so phones read it on the dark page
   s_qrTile = lv_obj_create(ui_Screen1);
   lv_obj_remove_style_all(s_qrTile);
   lv_obj_clear_flag(s_qrTile, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
@@ -121,7 +122,7 @@ extern "C" void mainSetQr(const char *payload) {
   show(s_qrTile, on);
   show(s_people, on);
   show(s_count, on);
-  show(ui_Image3, !on);       // the tree
+  show(ui_Image3, !on);       // the folder icon
   show(ui_userlabel, !on);    // the count on it
   show(ui_Label1, !on);       // "Connected Users:": the icon at the bottom says it
 }

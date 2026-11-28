@@ -1,162 +1,189 @@
-// NomadScreen.cpp - see NomadScreen.h.
+// 2026-11-27: Replaced the Waveshare SPI driver with the LilyGO parallel ST7789 driver.
 #include "NomadScreen.h"
-#include <SPI.h>
+#include <esp_attr.h>
+#include <esp_lcd_io_i80.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_panel_ops.h>
+#include <esp_lcd_panel_vendor.h>
+#include <esp_rom_sys.h>
 #include <esp_timer.h>
+#include <driver/gpio.h>
 
 volatile uint32_t g_lcdFlushes = 0;
 
 namespace {
 
-// The board's wiring.
-constexpr int PIN_SCK = 40, PIN_MOSI = 45, PIN_CS = 42, PIN_DC = 41, PIN_RST = 39;
-constexpr int PIN_BACKLIGHT = BOARD_USB_C ? 46 : 48;
+constexpr int kReadPin = 9;
+constexpr gpio_num_t kBacklight = GPIO_NUM_38;
+constexpr int kBacklightSteps = 16;
+constexpr int kColumnOffset = 35;
+constexpr uint32_t kTickMs = 5;
 
-constexpr uint32_t SPI_HZ = 80000000;
-constexpr uint32_t BACKLIGHT_PWM_HZ = 20000;   // 1 kHz shows as moving bands to phone cameras (the QR code)
-constexpr uint8_t BACKLIGHT_PWM_BITS = 10;       // 100 % is fully on (1023)
-constexpr uint16_t COLUMN_OFFSET = 34;           // the 172 px panel sits mid-way across the controller's 240 px
-constexpr uint32_t LVGL_TICK_MS = 5;
-
-// ST7789 commands, by their datasheet names.
-enum : uint8_t {
-  SLPOUT = 0x11, INVON = 0x21, DISPON = 0x29, CASET = 0x2A, RASET = 0x2B, RAMWR = 0x2C,
-  MADCTL = 0x36, COLMOD = 0x3A, RAMCTRL = 0xB0, PORCTRL = 0xB2, GCTRL = 0xB7, VCOMS = 0xBB,
-  LCMCTRL = 0xC0, VDVVRHEN = 0xC2, VRHS = 0xC3, VDVS = 0xC4, FRCTRL2 = 0xC6, PWCTRL1 = 0xD0,
-  PVGAMCTRL = 0xE0, NVGAMCTRL = 0xE1,
-};
-constexpr uint8_t MADCTL_UPRIGHT = 0x00;
-constexpr uint8_t MADCTL_TURNED = 0xC0;          // MY and MX: both scan directions reversed
-
-// Sent once after sleep-out: command, parameter count, parameters. The voltages, porch and
-// gamma values are this panel's tuning.
-struct Step { uint8_t cmd, n, data[14]; };
-const Step kPanelSetup[] = {
-  { MADCTL, 1, { MADCTL_UPRIGHT } },
-  { COLMOD, 1, { 0x05 } },                       // 16 bits a pixel
-  { RAMCTRL, 2, { 0x00, 0xE8 } },                // pixels come little-endian, the way LVGL keeps them
-  { PORCTRL, 5, { 0x0C, 0x0C, 0x00, 0x33, 0x33 } },
-  { GCTRL, 1, { 0x35 } },
-  { VCOMS, 1, { 0x35 } },
-  { LCMCTRL, 1, { 0x2C } },
-  { VDVVRHEN, 1, { 0x01 } },
-  { VRHS, 1, { 0x13 } },
-  { VDVS, 1, { 0x20 } },
-  { FRCTRL2, 1, { 0x0F } },                      // 60 Hz
-  { PWCTRL1, 2, { 0xA4, 0xA1 } },
-  { 0xD6, 1, { 0xA1 } },                         // undocumented, the panel maker sets it
-  { PVGAMCTRL, 14, { 0xF0, 0x00, 0x04, 0x04, 0x04, 0x05, 0x29, 0x33, 0x3E, 0x38, 0x12, 0x12, 0x28, 0x30 } },
-  { NVGAMCTRL, 14, { 0xF0, 0x07, 0x0A, 0x0D, 0x0B, 0x07, 0x28, 0x33, 0x3E, 0x36, 0x14, 0x14, 0x29, 0x32 } },
-  { INVON, 0, {} },                              // an IPS panel: colours are only right inverted
-};
-
-SPIClass s_spi(FSPI);
-
-// Driven the way the Waveshare demo drives it, byte for byte: the command in a chip-select of
-// its own with DC low, each parameter byte in its own with DC high, pixels in one. A command and
-// its parameters in one chip-select leave the panel black (backlight on).
-void command(uint8_t cmd) {
-  s_spi.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
-  digitalWrite(PIN_CS, LOW);
-  digitalWrite(PIN_DC, LOW);
-  s_spi.transfer(cmd);
-  digitalWrite(PIN_CS, HIGH);
-  s_spi.endTransaction();
-}
-
-void dataByte(uint8_t b) {
-  s_spi.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
-  digitalWrite(PIN_CS, LOW);
-  digitalWrite(PIN_DC, HIGH);
-  s_spi.transfer(b);
-  digitalWrite(PIN_CS, HIGH);
-  s_spi.endTransaction();
-}
-
-void dataBlock(const uint8_t *data, size_t n) {
-  s_spi.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
-  digitalWrite(PIN_CS, LOW);
-  digitalWrite(PIN_DC, HIGH);
-  s_spi.writeBytes(data, n);
-  digitalWrite(PIN_CS, HIGH);
-  s_spi.endTransaction();
-}
-
-void send(uint8_t cmd, const uint8_t *data, size_t n) {
-  command(cmd);
-  for (size_t i = 0; i < n; ++i) dataByte(data[i]);
-}
-
-void sendRange(uint8_t cmd, uint16_t first, uint16_t last) {
-  const uint8_t b[4] = { uint8_t(first >> 8), uint8_t(first), uint8_t(last >> 8), uint8_t(last) };
-  send(cmd, b, sizeof(b));
-}
-
-void panelBegin() {
-  pinMode(PIN_CS, OUTPUT);
-  pinMode(PIN_DC, OUTPUT);
-  pinMode(PIN_RST, OUTPUT);
-  ledcAttach(PIN_BACKLIGHT, BACKLIGHT_PWM_HZ, BACKLIGHT_PWM_BITS);
-  ledcWrite(PIN_BACKLIGHT, 1023);                // full: the boot, error and USB screens must be readable
-  s_spi.begin(PIN_SCK, -1, PIN_MOSI);
-
-  // hardware reset, Sleep Out, the set-up, Sleep Out again, display on: the demo's order
-  digitalWrite(PIN_CS, LOW);
-  delay(50);
-  digitalWrite(PIN_RST, LOW);
-  delay(50);
-  digitalWrite(PIN_RST, HIGH);
-  delay(50);
-  command(SLPOUT);
-  delay(120);
-  for (const Step &s : kPanelSetup) send(s.cmd, s.data, s.n);
-  command(SLPOUT);
-  delay(120);
-  command(DISPON);
-}
-
-// LVGL draws a band of the screen at a time into this buffer. The flush returns only once the
-// pixels are on the panel, so one buffer is enough.
-lv_disp_draw_buf_t s_drawBuf;
-lv_color_t s_band[SCREEN_W * SCREEN_H / 20];
+esp_lcd_i80_bus_handle_t s_bus;
+esp_lcd_panel_io_handle_t s_io;
+esp_lcd_panel_handle_t s_panel;
 lv_disp_drv_t s_disp;
+lv_disp_draw_buf_t s_drawBuffer;
+// An even number of complete scan lines, in internal SRAM for the LCD DMA.
+alignas(4) DMA_ATTR static lv_color_t s_pixels[SCREEN_W * 16];
 
-void flush(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px) {
-  sendRange(CASET, a->x1 + COLUMN_OFFSET, a->x2 + COLUMN_OFFSET);
-  sendRange(RASET, a->y1, a->y2);
-  const size_t bytes = size_t(a->x2 - a->x1 + 1) * size_t(a->y2 - a->y1 + 1) * sizeof(lv_color_t);
-  command(RAMWR);
-  dataBlock(reinterpret_cast<const uint8_t *>(px), bytes);
+StaticSemaphore_t s_backlightMutexBuffer;
+SemaphoreHandle_t s_backlightMutex;
+portMUX_TYPE s_pulseLock = portMUX_INITIALIZER_UNLOCKED;
+int s_backlightLevel;
+
+// LCD DMA owns the LVGL buffer until this callback runs.
+bool finished(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t *, void *ctx) {
   g_lcdFlushes = g_lcdFlushes + 1;
+  lv_disp_flush_ready(static_cast<lv_disp_drv_t *>(ctx));
+  return false;
+}
+
+esp_err_t panelBegin() {
+  pinMode(kReadPin, OUTPUT);
+  digitalWrite(kReadPin, HIGH);
+  pinMode(kBacklight, OUTPUT);
+  digitalWrite(kBacklight, LOW);
+
+  esp_lcd_i80_bus_config_t bus{};
+  bus.dc_gpio_num = 7;
+  bus.wr_gpio_num = 8;
+  bus.clk_src = LCD_CLK_SRC_PLL160M;
+  const int dataPins[] = {39, 40, 41, 42, 45, 46, 47, 48};
+  for (size_t i = 0; i < 8; ++i) bus.data_gpio_nums[i] = dataPins[i];
+  bus.bus_width = 8;
+  bus.max_transfer_bytes = sizeof(s_pixels);
+  bus.dma_burst_size = 4;
+  esp_err_t result = esp_lcd_new_i80_bus(&bus, &s_bus);
+  if (result != ESP_OK) return result;
+
+  esp_lcd_panel_io_i80_config_t io{};
+  io.cs_gpio_num = 6;
+  io.pclk_hz = 16 * 1000 * 1000;
+  io.trans_queue_depth = 1;
+  io.on_color_trans_done = finished;
+  io.user_ctx = &s_disp;
+  io.lcd_cmd_bits = 8;
+  io.lcd_param_bits = 8;
+  io.dc_levels.dc_data_level = 1;
+  result = esp_lcd_new_panel_io_i80(s_bus, &io, &s_io);
+  if (result != ESP_OK) return result;
+
+  esp_lcd_panel_dev_config_t panel{};
+  panel.reset_gpio_num = 5;
+  panel.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
+  panel.data_endian = LCD_RGB_DATA_ENDIAN_LITTLE;
+  panel.bits_per_pixel = 16;
+  result = esp_lcd_new_panel_st7789(s_io, &panel, &s_panel);
+  if (result != ESP_OK) return result;
+  result = esp_lcd_panel_reset(s_panel);
+  if (result != ESP_OK) return result;
+  result = esp_lcd_panel_init(s_panel);
+  if (result != ESP_OK) return result;
+  // Register values for the current 1.9-inch panel, from LilyGO's MIT-licensed factory example.
+  // The IDF driver has already set sleep-out, pixel format and RGB565 byte order.
+  struct PanelSetting { uint8_t command, size, bytes[14]; };
+  static constexpr PanelSetting tuning[] = {
+    {0xB2, 5, {0x0B, 0x0B, 0x00, 0x33, 0x33}},
+    {0xB7, 1, {0x75}},
+    {0xBB, 1, {0x28}},
+    {0xC0, 1, {0x2C}},
+    {0xC2, 1, {0x01}},
+    {0xC3, 1, {0x1F}},
+    {0xC6, 1, {0x13}},
+    {0xD0, 1, {0xA7}},
+    {0xD0, 2, {0xA4, 0xA1}},
+    {0xD6, 1, {0xA1}},
+    {0xE0, 14, {0xF0, 0x05, 0x0A, 0x06, 0x06, 0x03, 0x2B, 0x32, 0x43, 0x36, 0x11, 0x10, 0x2B, 0x32}},
+    {0xE1, 14, {0xF0, 0x08, 0x0C, 0x0B, 0x09, 0x24, 0x2B, 0x22, 0x43, 0x38, 0x15, 0x16, 0x2F, 0x37}},
+  };
+  for (const PanelSetting &setting : tuning) {
+    result = esp_lcd_panel_io_tx_param(s_io, setting.command, setting.bytes, setting.size);
+    if (result != ESP_OK) return result;
+  }
+  result = esp_lcd_panel_invert_color(s_panel, true);
+  if (result != ESP_OK) return result;
+  result = esp_lcd_panel_set_gap(s_panel, kColumnOffset, 0);
+  if (result != ESP_OK) return result;
+  return esp_lcd_panel_disp_on_off(s_panel, true);
+}
+
+void roundArea(lv_disp_drv_t *, lv_area_t *area) {
+  // RGB565 uses two bytes per pixel. Even-width transfers meet 4-byte DMA alignment.
+  area->x1 &= ~1;
+  area->x2 |= 1;
+}
+
+void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels) {
+  if (s_panel && esp_lcd_panel_draw_bitmap(s_panel, area->x1, area->y1,
+                                          area->x2 + 1, area->y2 + 1, pixels) == ESP_OK) {
+    return;
+  }
   lv_disp_flush_ready(drv);
 }
 
-void tick(void *) { lv_tick_inc(LVGL_TICK_MS); }
+void tick(void *) { lv_tick_inc(kTickMs); }
 
 }  // namespace
 
 void screenBegin() {
-  panelBegin();
+  s_backlightMutex = xSemaphoreCreateMutexStatic(&s_backlightMutexBuffer);
+  const esp_err_t result = panelBegin();
+  if (result == ESP_OK) {
+    screenBacklight(100);
+  } else {
+    Serial.printf("[LCD] Panel init failed: %s\n", esp_err_to_name(result));
+    if (s_panel) esp_lcd_panel_del(s_panel);
+    if (s_io) esp_lcd_panel_io_del(s_io);
+    if (s_bus) esp_lcd_del_i80_bus(s_bus);
+    s_panel = nullptr;
+  }
 
   lv_init();
-  lv_disp_draw_buf_init(&s_drawBuf, s_band, nullptr, sizeof(s_band) / sizeof(s_band[0]));
+  lv_disp_draw_buf_init(&s_drawBuffer, s_pixels, nullptr, sizeof(s_pixels) / sizeof(s_pixels[0]));
   lv_disp_drv_init(&s_disp);
   s_disp.hor_res = SCREEN_W;
   s_disp.ver_res = SCREEN_H;
+  s_disp.rounder_cb = roundArea;
   s_disp.flush_cb = flush;
-  s_disp.draw_buf = &s_drawBuf;
+  s_disp.draw_buf = &s_drawBuffer;
   lv_disp_drv_register(&s_disp);
 
-  const esp_timer_create_args_t t = { .callback = tick, .name = "lvgl_tick" };
-  esp_timer_handle_t h = nullptr;
-  esp_timer_create(&t, &h);
-  esp_timer_start_periodic(h, LVGL_TICK_MS * 1000);
+  esp_timer_create_args_t args{};
+  args.callback = tick;
+  args.name = "lvgl_tick";
+  esp_timer_handle_t timer = nullptr;
+  if (esp_timer_create(&args, &timer) == ESP_OK) esp_timer_start_periodic(timer, kTickMs * 1000);
 }
 
 void screenFlip(bool upsideDown) {
-  const uint8_t m = upsideDown ? MADCTL_TURNED : MADCTL_UPRIGHT;
-  send(MADCTL, &m, 1);
+  if (s_panel) esp_lcd_panel_mirror(s_panel, upsideDown, upsideDown);
 }
 
 void screenBacklight(uint8_t percent) {
-  if (percent <= 100) ledcWrite(PIN_BACKLIGHT, uint32_t(percent) * 1023 / 100);
+  if (percent > 100 || !s_backlightMutex || !s_panel) return;
+  const int target = (percent * kBacklightSteps + 99) / 100;
+  xSemaphoreTake(s_backlightMutex, portMAX_DELAY);
+  if (target == 0) {
+    // A long low pulse resets the LilyGO backlight controller.
+    gpio_set_level(kBacklight, 0);
+    delay(3);
+  } else if (target != s_backlightLevel) {
+    if (s_backlightLevel == 0) {
+      gpio_set_level(kBacklight, 1);
+      esp_rom_delay_us(30);
+      s_backlightLevel = kBacklightSteps;
+    }
+    const int pulses = (s_backlightLevel - target + kBacklightSteps) % kBacklightSteps;
+    portENTER_CRITICAL(&s_pulseLock);
+    for (int pulse = 0; pulse < pulses; ++pulse) {
+      gpio_set_level(kBacklight, 0);
+      esp_rom_delay_us(1);
+      gpio_set_level(kBacklight, 1);
+      esp_rom_delay_us(1);
+    }
+    portEXIT_CRITICAL(&s_pulseLock);
+  }
+  s_backlightLevel = target;
+  xSemaphoreGive(s_backlightMutex);
 }

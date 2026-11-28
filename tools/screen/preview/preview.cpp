@@ -4,8 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "NomadStatus.h"
+#include "NomadBoard.h"
 
-static const int W = 172, H = 320;
+static const int W = NomadBoard::kPanelWidth, H = NomadBoard::kPanelHeight;
 static lv_color_t fb[W * H];
 static lv_color_t buf[W * H];
 

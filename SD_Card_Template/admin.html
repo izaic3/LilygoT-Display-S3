@@ -1229,31 +1229,9 @@
         </div>
         <div id="password-msg" class="adm-msg"></div>
       </div>
-      <div class="card" data-sec="device" id="fw-card">
+      <div class="card" data-sec="device">
         <h2>Firmware</h2>
-        <div id="fw-now" class="adm-sub">Asking Nomad&hellip;</div>
-        <p class="adm-risk">Keep Nomad plugged in while it updates.</p>
-        <div id="fw-last" class="adm-msg"></div>
-        <div id="fw-actions">
-          <div class="adm-btn-row">
-            <button id="fw-pull" class="btn btn-secondary" title="Needs WiFi Mode on a network with internet">Check nomadflash</button>
-            <button id="fw-pick" class="btn btn-secondary" title=".nomadfw from nomadflash, works offline">Upload a file&hellip;</button>
-          </div>
-          <input type="file" id="fw-file" accept=".nomadfw" hidden>
-          <label class="adm-check"><input type="checkbox" id="fw-older"> Allow older versions</label>
-        </div>
-        <div id="fw-progress" class="adm-progress" hidden>
-          <div id="fw-progress-text"></div>
-          <div class="progress"><div id="fw-bar" class="progress-bar" style="width: 0%"></div></div>
-        </div>
-        <div id="fw-ready" hidden>
-          <div id="fw-ready-text" class="adm-sub"></div>
-          <div class="adm-btn-row">
-            <button id="fw-apply" class="btn btn-danger">Restart into it</button>
-            <button id="fw-discard" class="btn btn-secondary">Discard</button>
-          </div>
-        </div>
-        <div id="fw-msg" class="adm-msg"></div>
+        <p>Install T-Display-S3 firmware over USB. Update the web interface by copying the matching template to the microSD card.</p>
       </div>
       <div class="card" data-sec="device">
         <h2>Backup</h2>
@@ -1288,7 +1266,7 @@
         </div>
         <button id="lcd-toggle" class="btn btn-secondary">Turn off</button>
       </div>
-      <div class="card" data-sec="device">
+      <div hidden>
         <h2>Lights</h2>
         <div class="adm-seg-row">
           <div class="adm-seg" role="group" aria-label="Light mode">

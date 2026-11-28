@@ -1,14 +1,6 @@
 // Jcorp Nomad Backend - exFAT edition
 //<!-- Version 5.0 -->
-//
-// Board variant: set it in NomadScreen.h, NOT here.
-//
-//  USB-A  Waveshare ESP32-S3-LCD-1.47   backlight GPIO 48   BOARD_USB_C 0  (default)
-//  USB-C  Waveshare ESP32-S3-LCD-1.47B  backlight GPIO 46   BOARD_USB_C 1
-//
-// The backlight pin is the only difference between the two. A #define here never reaches
-// NomadScreen.cpp, so a USB-C board would get GPIO 48 and a dark screen. Edit the line
-// in NomadScreen.h or build with -DBOARD_USB_C=1 (tools/flash-nomad.sh --usbc).
+// 2026-11-27: Ported display, storage and USB controls to the LilyGO T-Display-S3.
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_netif.h>
@@ -231,9 +223,6 @@ static void nomadClockSave() {
 bool writeNDIndexForDir(const String &dirPath, const String &outFilename, bool force = false);
 bool buildBucketIndex(const String &bucketPath, bool force = false);
 String humanSize(size_t bytes);
-extern void usb_setup();
-extern void usb_loop();
-#define BOOT_BUTTON_PIN 0
 #include <vector>
 #include <algorithm>
 #include <atomic>
@@ -880,7 +869,7 @@ struct AdminSettings {
   String rgbMode = "off";
   String rgbColor = "#ff0000";
   String adminPassword = "";
-  String wifiSSID = "Jcorp_Nomad";
+  String wifiSSID = NomadBoard::kDefaultSsid;
   String wifiPassword = "password";
   int brightness = 100;            // percent 0-100 (screenBacklight range)
   bool autoGenerateMedia = true;   // check for new files on boot (default on)
@@ -974,12 +963,6 @@ void webLogf(const String& type, const char* format, ...) {
 
   webLog(String(buffer), type);
 }
-#define SD_CLK_PIN 14
-#define SD_CMD_PIN 15
-#define SD_D0_PIN 16
-#define SD_D1_PIN 18
-#define SD_D2_PIN 17
-#define SD_D3_PIN 21
 const char *INDEX_DIR = "/.system-index";   // on-SD folder for index files
 // Normalize path: ensure leading '/', remove trailing '/'
 String normalizePath(const String &p_in){
@@ -2080,13 +2063,13 @@ bool loadSettings() {
   settings.rgbMode = doc["rgbMode"] | "off";
   settings.rgbColor = doc["rgbColor"] | "#ff0000";
   settings.adminPassword = doc["adminPassword"] | "";
-  settings.wifiSSID = doc["wifiSSID"] | "Jcorp_Nomad";
+  settings.wifiSSID = doc["wifiSSID"] | NomadBoard::kDefaultSsid;
   settings.wifiPassword = doc["wifiPassword"] | "password";
   // The page refuses these, a hand-edited or older file can still hold them, and the radio
   // will not start a hotspot with either: a name of 1-32 bytes, a password of 8-63 (or
   // none, for an open hotspot). Back to the default rather than no hotspot at all.
   if (settings.wifiSSID.length() == 0 || settings.wifiSSID.length() > 32) {
-    settings.wifiSSID = "Jcorp_Nomad";
+    settings.wifiSSID = NomadBoard::kDefaultSsid;
     g_settingsBootNote = "The hotspot name in the settings file was not usable. The default name is in use.";
   }
   if (settings.wifiPassword.length() && (settings.wifiPassword.length() < 8 || settings.wifiPassword.length() > 63)) {
@@ -2522,23 +2505,21 @@ bool deleteRecursive(String path) {
 volatile bool sdErrorFlag            = false;
 unsigned long sdErrorCooldownUntil   = 0;
 
-// Mount as fast as the board will reliably go, stepping down on failure. The last
-// step is 1-bit at 20 MHz, for a board or card that can't do 4-bit.
+// The SD shield and the documented breakout both use 1-bit SDMMC.
 static const char *g_sdModeDesc = "not mounted";
 
 bool mountSDCard() {
-  struct { bool oneBit; int khz; const char *desc; } modes[] = {
-    { false, SDMMC_FREQ_HIGHSPEED, "4-bit @ 40MHz" },
-    { false, SDMMC_FREQ_DEFAULT,   "4-bit @ 20MHz" },
-    { true,  SDMMC_FREQ_DEFAULT,   "1-bit @ 20MHz" },
+  const struct { int khz; const char *desc; } modes[] = {
+    { SDMMC_FREQ_DEFAULT, "1-bit @ 20MHz" },
+    { NomadBoard::kSdFallbackKHz, "1-bit @ 10MHz" },
   };
-  for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
-    if (SD_MMC.begin("/sdcard", modes[i].oneBit, false, modes[i].khz, 12)) {
-      g_sdModeDesc = modes[i].desc;
-      Serial.printf("[SD] Mounted %s (%s)\n", modes[i].desc, NomadSD.fsTypeName());
+  for (const auto &mode : modes) {
+    if (SD_MMC.begin("/sdcard", true, false, mode.khz, 12)) {
+      g_sdModeDesc = mode.desc;
+      Serial.printf("[SD] Mounted %s (%s)\n", mode.desc, NomadSD.fsTypeName());
       return true;
     }
-    Serial.printf("[SD] Mount failed at %s, stepping down\n", modes[i].desc);
+    Serial.printf("[SD] Mount failed at %s\n", mode.desc);
     SD_MMC.end();
     delay(200);
   }
@@ -2580,7 +2561,6 @@ static void nomadCardTick() {
     if (now - lastLook < 3000) return;
     lastLook = now;
     const bool back = mountSDCard();
-    pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);   // a failed mount ends the card driver again
     if (back) {
       Serial.println("[SD] The card is back: restarting");
       lvglSendStatus(SI_CARD, ST_GOOD, "Card found", "Restarting", -1, SF_SPIN);
@@ -2619,9 +2599,6 @@ static void nomadCardTick() {
     xSemaphoreGive(streamingFilesMutex);
   }
   SD_MMC.end();
-  // ending the card driver leaves the BOOT button reading as pressed (USB mode, or a
-  // restart): set its pull-up again
-  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
 }
 
 String rfc3339Now() {
@@ -5373,9 +5350,8 @@ bool startStationMode() {
   bool cancelled = false;
   while (WiFi.status() != WL_CONNECTED && millis() - start < JOIN_TIMEOUT_MS) {
     // escape hatch: side button during the wait forces hotspot mode and turns
-    // auto-reconnect off. safe to poll here, the USB-mode interrupt on this
-    // pin isnt attached until the end of setup()
-    if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
+    // auto-reconnect off. The normal button handler runs after setup().
+    if (digitalRead(NomadBoard::kActionButton) == LOW) {
       cancelled = true;
       break;
     }
@@ -5472,7 +5448,7 @@ void startNetwork() {
       // refused: a hotspot under the default name beats none
       Serial.println("[AP] softAP refused the saved name or password, starting with the defaults");
       g_settingsBootNote = "The hotspot would not start with the saved name and password. The defaults are in use.";
-      WiFi.softAP("Jcorp_Nomad", "password", 1, 0, MAX_CLIENTS);
+      WiFi.softAP(NomadBoard::kDefaultSsid, "password", 1, 0, MAX_CLIENTS);
     }
     {
       // Read back what the driver actually accepted rather than trusting the request.
@@ -6502,19 +6478,22 @@ void setup() {
       Serial.printf("[BOOT] reset_reason=%d (%s)  freeHeap=%u  minEverHeap=%u\n",
                     (int)rr, n, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap());
     }
-    pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+    pinMode(NomadBoard::kActionButton, INPUT_PULLUP);
+    pinMode(NomadBoard::kPeripheralPower, OUTPUT);
+    digitalWrite(NomadBoard::kPeripheralPower, HIGH);
 
     if (get_boot_mode() == USB_MODE) {
       clear_boot_mode();    // next boot will go back to MEDIA
       // disk first, display second: the host starts mounting the moment the
       // MSC LUN is ready, so every millisecond before usb_setup() is wait time
       btStop(); //Stops bluetooth (dont need)
-      usb_setup();
+      const bool usbReady = usb_setup();
       screenBegin();
       ui_init();
       lv_scr_load(ui_Screen1);
       mainInit();
       statusInit();
+      if (!usbReady) sdBootHalt(nullptr);
       statusNow(SI_USB, ST_WORK, "USB mode");
 
       for (;;) {
@@ -6544,7 +6523,8 @@ Serial.println("Initializing SD Card...");
 
 // Test basic pin setup first
 Serial.println("Setting up MMC pins...");
-if (!SD_MMC.setPins(SD_CLK_PIN, SD_CMD_PIN, SD_D0_PIN, SD_D1_PIN, SD_D2_PIN, SD_D3_PIN)) {
+if (!SD_MMC.setPins(NomadBoard::kSdClock, NomadBoard::kSdCommand, NomadBoard::kSdData0,
+                    NomadBoard::kUnusedPin, NomadBoard::kUnusedPin, NomadBoard::kUnusedPin)) {
     Serial.println("ERROR: SDMMC Pin configuration failed!");
     sdBootHalt("SD card error");
 }
@@ -8417,11 +8397,10 @@ server.on("/api/wifi-scan", HTTP_GET, [](AsyncWebServerRequest *request){
 #if NOMAD_BENCH
   nomadBenchRegister(server);
 #endif
-  nomadUpdateRegister(server);
+  // Board-specific releases are installed over USB and the card via a reader.
   nomadHealthRegister(server);
   nomadActRegister(server);
   nomadStorageHealthRegister(server);
-  nomadFirmwareRegister(server);
   nomadSupportRegister(server);
   nomadPartyRegister(server);
   nomadUsageRegister(server);
@@ -8698,14 +8677,17 @@ void loop() {
       Serial.println("[BOOT] Post-USB reindex finished, stored request cleared");
     }
     {
-      // BOOT is polled, not an interrupt: attaching one installs the GPIO ISR service through
+      // GPIO14 is polled: attaching one installs the GPIO ISR service through
       // the ipc task, whose 1 KB stack has 88 bytes to spare ("Stack canary watchpoint
       // triggered (ipc1)" at start-up).
       // held low for 40 ms is a press (a knock or a static click on the pin is shorter), and
       // one press asks once
       static uint32_t lowSince = 0;
-      // with no card, USB mode has nothing to offer: the button waits for the card
-      if (!g_cardLost && digitalRead(BOOT_BUTTON_PIN) == LOW) {
+      static bool buttonReleased = false;
+      const bool buttonDown = digitalRead(NomadBoard::kActionButton) == LOW;
+      if (!buttonDown) buttonReleased = true;
+      // Wait for the button from the previous mode to be released after a restart.
+      if (buttonReleased && !g_cardLost && buttonDown) {
         if (!lowSince) lowSince = millis() | 1;
         const uint32_t held = millis() - lowSince;
         if (!bootButtonPressed && !g_staMode && held >= 40) { bootButtonPressed = true; nomadRequestPower(NOMAD_PWR_USB, 0); }
@@ -8715,7 +8697,7 @@ void loop() {
           nomadHotspotThisPowerCycle("the button was held", "Starting hotspot", nullptr);
         }
       } else {
-        if (lowSince && !bootButtonPressed && g_staMode && millis() - lowSince >= 40) nomadRequestPower(NOMAD_PWR_USB, 0);
+        if (!g_cardLost && lowSince && !bootButtonPressed && g_staMode && millis() - lowSince >= 40) nomadRequestPower(NOMAD_PWR_USB, 0);
         lowSince = 0;
         bootButtonPressed = false;
       }

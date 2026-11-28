@@ -15,10 +15,9 @@ while IFS= read -r c; do
 done < <(find "$LVGL/src" -name '*.c')
 gcc $CF -c "$SK/nomad_status_fonts.c" -o "$OUT/obj/fonts.o"
 gcc $CF -c "$SK/nomad_status_icons.c" -o "$OUT/obj/icons.o"
-gcc $CF -c "$SK/ui_img_1859342711.c" -o "$OUT/obj/logo.o"
 g++ $CF -c "$SK/NomadStatus.cpp" -o "$OUT/obj/status.o"
 g++ $CF -c "$HERE/preview.cpp" -o "$OUT/obj/preview.o"
-g++ -o "$OUT/preview" "$OUT/obj/preview.o" "$OUT/obj/status.o" "$OUT/obj/fonts.o" "$OUT/obj/icons.o" "$OUT/obj/logo.o" "${objs[@]}" -lm
+g++ -o "$OUT/preview" "$OUT/obj/preview.o" "$OUT/obj/status.o" "$OUT/obj/fonts.o" "$OUT/obj/icons.o" "${objs[@]}" -lm
 (cd "$OUT" && ./preview)
 python3 - "$OUT" <<'EOF'
 import sys, glob, os
@@ -29,9 +28,9 @@ ims = []
 for f in files:
     im = Image.open(f); png = f[:-4] + ".png"; im.save(png); os.remove(f); ims.append(im)
 cols = 6; rows = (len(ims) + cols - 1) // cols; gap = 12
-sheet = Image.new("RGB", (cols * (172 + gap) + gap, rows * (320 + gap) + gap), (40, 40, 40))
+sheet = Image.new("RGB", (cols * (170 + gap) + gap, rows * (320 + gap) + gap), (40, 40, 40))
 for i, im in enumerate(ims):
-    sheet.paste(im, (gap + (i % cols) * (172 + gap), gap + (i // cols) * (320 + gap)))
+    sheet.paste(im, (gap + (i % cols) * (170 + gap), gap + (i // cols) * (320 + gap)))
 sheet = sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST)
 sheet.save(os.path.join(out, "sheet.png"))
 print(len(ims), "cards ->", os.path.join(out, "sheet.png"))

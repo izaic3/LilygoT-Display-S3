@@ -3,7 +3,7 @@
 #include <USB.h>
 #include <USBMSC.h>
 #include "NomadSD.h"
-#define BOOT_BUTTON_PIN 0
+#include "NomadBoard.h"
 
 // TinyUSB soft connect/disconnect (compiled into the prebuilt core lib).
 // Used to re-enumerate once the disk is actually ready, see usb_setup().
@@ -14,15 +14,6 @@ extern "C" {
 
 // USB Mass Storage Class (MSC) object
 USBMSC msc;
-
-// SDMMC pin configuration
-int clk = 14;
-int cmd = 15;
-int d0  = 16;
-int d1  = 18;
-int d2  = 17;
-int d3  = 21;
-bool onebit = false; // using full 4-bit wiring
 
 // true once the host writes a sector this session. on exit it tells us the card
 // changed and needs a rescan (read-only browsing doesnt)
@@ -82,16 +73,21 @@ static void usbEventCallback(void*, esp_event_base_t event_base,
 
 // USB mode entry points
 
-void usb_setup() {
+// 2026-11-27: The USB reader uses the same 1-bit SD bus as media mode.
+bool usb_setup() {
   Serial.println(">>> USB mode: mounting SD & starting MSC");
 
-  NomadSD.setPins(clk, cmd, d0, d1, d2, d3);
+  if (!NomadSD.setPins(NomadBoard::kSdClock, NomadBoard::kSdCommand, NomadBoard::kSdData0,
+                       NomadBoard::kUnusedPin, NomadBoard::kUnusedPin, NomadBoard::kUnusedPin)) {
+    return false;
+  }
   // raw card init only: MSC shuttles sectors and the host interprets the filesystem, so
   // USB mode works whatever format the card holds, and can never trigger a
   // mount-failure auto-format like SD_MMC could
-  if (!NomadSD.beginRaw(false, SDMMC_FREQ_HIGHSPEED)) {
+  if (!NomadSD.beginRaw(true, SDMMC_FREQ_DEFAULT) &&
+      !NomadSD.beginRaw(true, NomadBoard::kSdFallbackKHz)) {
     Serial.println("ERROR: SD card init failed!");
-    return;
+    return false;
   }
 
   // Configure MSC
@@ -115,6 +111,7 @@ void usb_setup() {
   tud_connect();
 
   Serial.println("USB Mass Storage ready, waiting for the host.");
+  return true;
 }
 
 void usb_loop() {
@@ -128,7 +125,11 @@ void usb_loop() {
     flagStored = true;
   }
 
-  if (digitalRead(BOOT_BUTTON_PIN) == LOW) {
+  // Wait for the button that entered USB mode to be released.
+  static bool buttonReleased = false;
+  if (digitalRead(NomadBoard::kActionButton) == HIGH) {
+    buttonReleased = true;
+  } else if (buttonReleased) {
     if (s_usbWroteData) {
       set_needs_reindex_flag();
     }
