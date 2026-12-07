@@ -35,17 +35,15 @@ static inline void clear_boot_mode() {
   set_boot_mode(MEDIA_MODE);
 }
 
-// set on USB exit if the host wrote data, so the next boot knows the card changed
-// outside our own upload/rename/delete and forces a rescan. kept in NVS not on the
-// card, the FAT view is stale right after USB and writing then can corrupt the fs
+// Mark changes made by USB MSC in NVS so the media server knows to rescan.
 static constexpr const char* REINDEX_KEY = "needs_reindex";
 
-static inline void set_needs_reindex_flag() {
+static inline bool set_needs_reindex_flag() {
   Preferences prefs;
-  if (prefs.begin(BOOT_NS, false)) {
-    prefs.putBool(REINDEX_KEY, true);
-    prefs.end();
-  }
+  if (!prefs.begin(BOOT_NS, false)) return false;
+  const bool saved = prefs.putBool(REINDEX_KEY, true) != 0;
+  prefs.end();
+  return saved;
 }
 
 static inline bool get_needs_reindex_flag() {

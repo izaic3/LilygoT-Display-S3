@@ -7,6 +7,9 @@
 #pragma once
 #include <lvgl.h>
 
+// Up to 32 SSID + 63 password bytes (each escaped), 18 format bytes and a NUL.
+enum { NOMAD_WIFI_QR_CAPACITY = 2 * (32 + 63) + 18 + 1 };
+
 #ifdef __cplusplus
 extern "C" {
 #endif

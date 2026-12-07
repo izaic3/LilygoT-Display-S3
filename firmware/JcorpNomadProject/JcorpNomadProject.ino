@@ -2676,13 +2676,16 @@ volatile bool sdScanCompleted = false;     // set to true after the initial SD s
 // defaults when the saved name wouldn't start), or opens Nomad's address in WiFi Mode.
 static void mainApplyQr() {
   if (!settings.screenQr) { mainSetQr(nullptr); return; }
-  char qr[200];
+  char qr[NOMAD_WIFI_QR_CAPACITY];
   if (g_staMode) {
     snprintf(qr, sizeof(qr), "http://%s/", WiFi.localIP().toString().c_str());
   } else {
+    wifi_config_t config{};
+    if (esp_wifi_get_config(WIFI_IF_AP, &config) != ESP_OK) { mainSetQr(nullptr); return; }
     const String ssid = WiFi.softAPSSID();
-    const bool saved = ssid == settings.wifiSSID;
-    if (!mainWifiQr(qr, sizeof(qr), ssid.c_str(), saved ? settings.wifiPassword.c_str() : "password")) { mainSetQr(nullptr); return; }
+    char password[sizeof(config.ap.password) + 1]{};
+    if (config.ap.authmode != WIFI_AUTH_OPEN) memcpy(password, config.ap.password, sizeof(config.ap.password));
+    if (!ssid.length() || !mainWifiQr(qr, sizeof(qr), ssid.c_str(), password)) { mainSetQr(nullptr); return; }
   }
   mainSetQr(qr);
 }
@@ -6493,8 +6496,11 @@ void setup() {
       lv_scr_load(ui_Screen1);
       mainInit();
       statusInit();
-      if (!usbReady) sdBootHalt(nullptr);
-      statusNow(SI_USB, ST_WORK, "USB mode");
+      if (usbReady) {
+        statusNow(SI_USB, ST_WORK, "USB mode", nullptr, -1, 0, "Eject, then press BTN2");
+      } else {
+        statusNow(SI_USB, ST_BAD, "USB mode failed", "Check the microSD card", -1, 0, "Press BTN2 to return");
+      }
 
       for (;;) {
         usb_loop();
@@ -6684,7 +6690,7 @@ Serial.println("SD Card initialized successfully!");
       String staAddr = WiFi.localIP().toString() + "/" + String(maskToCidr(WiFi.subnetMask()));
       lv_label_set_text(ui_ssidlabel, staAddr.c_str());
     } else {
-      lv_label_set_text(ui_ssidlabel, settings.wifiSSID.c_str());
+      lv_label_set_text(ui_ssidlabel, WiFi.softAPSSID().c_str());
     }
     mainApplyQr();
     Serial.print("settings.brightness = ");

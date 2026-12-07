@@ -1379,11 +1379,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       const ok = confirm(
         'Restart Nomad in USB mode?\n\n' +
         'The card can take over a minute to show up on the computer. ' +
-        'To leave USB mode, unplug and replug Nomad.'
+        'Eject the card on your computer, then press Button 2 to return to media mode.'
       );
       if (!ok) return;
       try {
-        await adminFetch('/enterUsb', { method: 'POST' });
+        const res = await adminFetch('/enterUsb', { method: 'POST' });
+        if (!res.ok) {
+          addConsoleLog('USB mode command failed', 'error');
+          alert('Could not enter USB mode (HTTP ' + res.status + ').');
+          return;
+        }
         addConsoleLog('USB mode command sent', 'info');
         alert('Nomad is restarting in USB mode.');
       } catch {
@@ -1399,7 +1404,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       const ok = confirm('Restart Nomad in flash mode?');
       if (!ok) return;
       try {
-        await adminFetch('/flash-mode', { method: 'POST' });
+        const res = await adminFetch('/flash-mode', { method: 'POST' });
+        if (!res.ok) {
+          addConsoleLog('Flash mode command failed', 'error');
+          alert('Could not enter flash mode (HTTP ' + res.status + ').');
+          return;
+        }
         addConsoleLog('Flash mode command sent', 'info');
         alert('Nomad is restarting in flash mode.');
       } catch {

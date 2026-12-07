@@ -5,7 +5,6 @@
 #include <stdio.h>
 
 LV_FONT_DECLARE(nomad_font_label);
-LV_FONT_DECLARE(nomad_font_body);
 LV_FONT_DECLARE(nomad_font_title);
 LV_FONT_DECLARE(nomad_font_count);
 LV_FONT_DECLARE(nomad_font_small);
@@ -21,7 +20,7 @@ static const int QR_TILE_Y = 4;   // from the screen centre: the gap's middle
 
 static lv_obj_t *s_qrTile, *s_qr, *s_people, *s_count, *s_fullLabel;
 static bool s_qrOn;
-static char s_qrText[160];
+static char s_qrText[NOMAD_WIFI_QR_CAPACITY];
 static int s_n = -1;
 
 static void tint(lv_obj_t *img) {
@@ -36,7 +35,10 @@ extern "C" void mainInit(void) {
   lv_obj_set_style_text_font(ui_Label1, &nomad_font_label, 0);
   lv_obj_set_size(ui_Panel1, 148, 32);
   lv_obj_set_style_radius(ui_Panel1, 16, 0);
-  lv_obj_set_style_text_font(ui_ssidlabel, &nomad_font_body, 0);
+  lv_obj_set_style_text_font(ui_ssidlabel, &nomad_font_small, 0);
+  lv_obj_set_width(ui_ssidlabel, 144);
+  lv_label_set_long_mode(ui_ssidlabel, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(ui_ssidlabel, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_x(ui_ssidlabel, 0);
   lv_obj_set_size(ui_userlabel, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_style_text_font(ui_userlabel, &nomad_font_count, 0);
@@ -112,11 +114,11 @@ static void show(lv_obj_t *o, bool on) {
 
 extern "C" void mainSetQr(const char *payload) {
   if (!s_qrTile) return;
-  const bool on = payload && payload[0];
+  const size_t length = payload ? strlen(payload) : 0;
+  bool on = length && length < sizeof(s_qrText);
   if (on && (!s_qrOn || strcmp(payload, s_qrText))) {
-    strncpy(s_qrText, payload, sizeof(s_qrText) - 1);
-    s_qrText[sizeof(s_qrText) - 1] = '\0';
-    lv_qrcode_update(s_qr, s_qrText, strlen(s_qrText));
+    on = lv_qrcode_update(s_qr, payload, length) == LV_RES_OK;
+    if (on) memcpy(s_qrText, payload, length + 1);
   }
   s_qrOn = on;
   show(s_qrTile, on);
