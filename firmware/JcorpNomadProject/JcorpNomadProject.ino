@@ -2505,25 +2505,21 @@ bool deleteRecursive(String path) {
 volatile bool sdErrorFlag            = false;
 unsigned long sdErrorCooldownUntil   = 0;
 
-// The SD shield and the documented breakout both use 1-bit SDMMC.
-static const char *g_sdModeDesc = "not mounted";
+static int g_sdClockKHz = 0;
 
 bool mountSDCard() {
-  const struct { int khz; const char *desc; } modes[] = {
-    { SDMMC_FREQ_DEFAULT, "1-bit @ 20MHz" },
-    { NomadBoard::kSdFallbackKHz, "1-bit @ 10MHz" },
-  };
-  for (const auto &mode : modes) {
-    if (SD_MMC.begin("/sdcard", true, false, mode.khz, 12)) {
-      g_sdModeDesc = mode.desc;
-      Serial.printf("[SD] Mounted %s (%s)\n", mode.desc, NomadSD.fsTypeName());
+  for (const int khz : NomadBoard::kSdSpeedsKHz) {
+    if (SD_MMC.begin("/sdcard", true, false, khz, 12)) {
+      g_sdClockKHz = khz;
+      Serial.printf("[SD] Mounted %s at %d MHz (%s)\n", NomadBoard::kSdBusName,
+                    khz / 1000, NomadSD.fsTypeName());
       return true;
     }
-    Serial.printf("[SD] Mount failed at %s\n", mode.desc);
+    Serial.printf("[SD] Mount failed on %s at %d MHz\n", NomadBoard::kSdBusName, khz / 1000);
     SD_MMC.end();
     delay(200);
   }
-  g_sdModeDesc = "not mounted";
+  g_sdClockKHz = 0;
   return false;
 }
 
@@ -6518,7 +6514,7 @@ void setup() {
     delay(200);
 
 
-    webLog("[SYSTEM] Nomad System Captive Portal & SDMMC Online", "info");
+    webLogf("info", "[SYSTEM] Starting Nomad with %s storage", NomadBoard::kSdBusName);
 
     // WiFi (hotspot OR joining a home network) starts in startNetwork() after
     // loadSettings(): the WiFi Mode choice lives in settings.json on the card,
@@ -6527,16 +6523,8 @@ void setup() {
 // Initialize SD card with full diagnostics
 Serial.println("Initializing SD Card...");
 
-// Test basic pin setup first
-Serial.println("Setting up MMC pins...");
-if (!SD_MMC.setPins(NomadBoard::kSdClock, NomadBoard::kSdCommand, NomadBoard::kSdData0,
-                    NomadBoard::kUnusedPin, NomadBoard::kUnusedPin, NomadBoard::kUnusedPin)) {
-    Serial.println("ERROR: SDMMC Pin configuration failed!");
-    sdBootHalt("SD card error");
-}
-
 if (!mountSDCard()) {
-    Serial.println("ERROR: SDMMC Card initialization failed.");
+    Serial.println("ERROR: SD card initialization failed.");
     sdBootHalt(nullptr);   // "No SD card" or "Card not readable", looked at again on every try
 }
 
@@ -6555,7 +6543,7 @@ Serial.println("SD Card initialized successfully!");
     }
     statusNow(SI_LOGO, ST_WORK, "Starting", nullptr, 25);
 
-    webLogf("success", "SD Card initialized successfully - %s, %s, Size: %.1f GB", NomadSD.fsTypeName(), g_sdModeDesc, (float)SD_MMC.cardSize() / (1024.0 * 1024.0 * 1024.0));
+    webLogf("success", "SD card initialized - %s, %s at %d MHz, size %.1f GB", NomadSD.fsTypeName(), NomadBoard::kSdBusName, g_sdClockKHz / 1000, (float)SD_MMC.cardSize() / (1024.0 * 1024.0 * 1024.0));
 
     refreshCachedTotalsFromStat();
 

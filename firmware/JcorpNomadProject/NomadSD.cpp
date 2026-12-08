@@ -1,9 +1,9 @@
 //<!-- Version 4.6 -->
-// NomadSD.cpp - exFAT + FAT32 SD support: SdFat on the ESP32-S3 SDMMC host,
+// NomadSD.cpp - exFAT + FAT32 SD support: SdFat on the ESP32-S3 SDMMC or SPI host,
 // wrapped in the Arduino fs::FS interface. See NomadSD.h for the why.
 //
 // Layering:
-//   sdmmc_host driver (IDF, same peripheral + pins SD_MMC used)
+//   ESP-IDF SDMMC or SDSPI host
 //     -> SdMmcBlockDev (FsBlockDeviceInterface, raw sectors)
 //       -> FsVolume (SdFat: auto-detects exFAT / FAT32 / FAT16)
 //         -> NomadFSImpl / NomadFileImpl (fs::FSImpl / fs::FileImpl)
@@ -22,12 +22,18 @@
 #undef FILE_WRITE
 
 #include "NomadSD.h"
+#include "NomadBoard.h"
 #include <FSImpl.h>
 
+#if NOMAD_STORAGE_SPI
+#include "driver/sdspi_host.h"
+#include "driver/spi_common.h"
+#else
 #include "driver/sdmmc_host.h"
+#include "esp32-hal-periman.h"
+#endif
 #include "driver/sdmmc_defs.h"
 #include "sdmmc_cmd.h"
-#include "esp32-hal-periman.h"
 #include "esp32-hal-log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -88,8 +94,13 @@ static bool s_mounted = false;
 static volatile bool s_volFull = false;
 static uint32_t s_fullRefused = 0;
 static inline uint32_t cardErrorsSoFar() { return s_stats.readErrors + s_stats.writeErrors; }
+#if !NOMAD_STORAGE_SPI
 static bool s_mode1bit = true;
-static int8_t s_pin_clk = -1, s_pin_cmd = -1, s_pin_d0 = -1, s_pin_d1 = -1, s_pin_d2 = -1, s_pin_d3 = -1;
+static int8_t s_pin_clk = NomadBoard::kSdClock;
+static int8_t s_pin_cmd = NomadBoard::kSdCommand;
+static int8_t s_pin_d0 = NomadBoard::kSdData0;
+static int8_t s_pin_d1 = -1, s_pin_d2 = -1, s_pin_d3 = -1;
+#endif
 
 // block device
 
@@ -198,6 +209,50 @@ static FsVolume s_vol;
 
 // card init
 
+#if NOMAD_STORAGE_SPI
+static bool cardInit(bool, int freq_khz) {
+  if (s_cardInited) return true;
+  spi_bus_config_t bus{};
+  bus.sclk_io_num = NomadBoard::kSdClock;
+  bus.mosi_io_num = NomadBoard::kSdMosi;
+  bus.miso_io_num = NomadBoard::kSdMiso;
+  bus.quadwp_io_num = -1;
+  bus.quadhd_io_num = -1;
+  bus.data4_io_num = -1;
+  bus.data5_io_num = -1;
+  bus.data6_io_num = -1;
+  bus.data7_io_num = -1;
+
+  esp_err_t err = spi_bus_initialize(SDSPI_DEFAULT_HOST, &bus, SDSPI_DEFAULT_DMA);
+  if (err != ESP_OK) {
+    log_e("NomadSD: SPI bus initialization failed (%s)", esp_err_to_name(err));
+    return false;
+  }
+
+  sdspi_device_config_t device = SDSPI_DEVICE_CONFIG_DEFAULT();
+  device.gpio_cs = (gpio_num_t)NomadBoard::kSdChipSelect;
+  sdspi_dev_handle_t handle;
+  err = sdspi_host_init_device(&device, &handle);
+  if (err != ESP_OK) {
+    log_e("NomadSD: SPI device initialization failed (%s)", esp_err_to_name(err));
+    spi_bus_free(SDSPI_DEFAULT_HOST);
+    return false;
+  }
+
+  sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+  host.slot = handle;
+  host.max_freq_khz = freq_khz;
+  err = sdmmc_card_init(&host, &s_card);
+  if (err != ESP_OK) {
+    log_e("NomadSD: SPI card initialization failed (%s)", esp_err_to_name(err));
+    sdspi_host_remove_device(handle);
+    spi_bus_free(SDSPI_DEFAULT_HOST);
+    return false;
+  }
+  s_cardInited = true;
+  return true;
+}
+#else
 static bool nomadDetachBus(void *) {
   NomadSD.end();
   return true;
@@ -273,6 +328,8 @@ static bool cardInit(bool mode1bit, int freq_khz) {
   }
   return true;
 }
+
+#endif  // NOMAD_STORAGE_SPI
 
 // helpers
 
@@ -677,6 +734,7 @@ bool NomadSDFS::fileStat64(const char *path, uint64_t &size, time_t &mtime) {
   return file;
 }
 
+#if !NOMAD_STORAGE_SPI
 bool NomadSDFS::setPins(int clk, int cmd, int d0, int d1, int d2, int d3) {
   if (s_cardInited) {
     log_e("NomadSD: setPins must be called before begin");
@@ -690,6 +748,8 @@ bool NomadSDFS::setPins(int clk, int cmd, int d0, int d1, int d2, int d3) {
   s_pin_d3 = (int8_t)d3;
   return true;
 }
+
+#endif
 
 bool NomadSDFS::begin(const char *mountpoint, bool mode1bit, bool format_if_mount_failed, int sdmmc_frequency, uint8_t maxOpenFiles) {
   (void)format_if_mount_failed;  // not supported: auto-format can wipe a valid card it just failed to read
@@ -727,6 +787,10 @@ void NomadSDFS::end() {
   s_mounted = false;
   if (s_cardInited) {
     s_cardInited = false;  // cleared first: perimanClearPinBus re-enters end() via detach
+#if NOMAD_STORAGE_SPI
+    sdspi_host_remove_device(s_card.host.slot);
+    spi_bus_free(SDSPI_DEFAULT_HOST);
+#else
     sdmmc_host_deinit();
     perimanClearPinBus(s_pin_cmd);
     perimanClearPinBus(s_pin_clk);
@@ -736,6 +800,7 @@ void NomadSDFS::end() {
       perimanClearPinBus(s_pin_d2);
       perimanClearPinBus(s_pin_d3);
     }
+#endif
     _impl->mountpoint(NULL);
   }
 }
@@ -968,7 +1033,11 @@ bool nomadSDCardInfo(NomadSDCardInfo &out) {
   out.month = s_card.cid.date & 0xF;
   out.bytes = (uint64_t)s_card.csd.capacity * s_card.csd.sector_size;
   out.freqKhz = s_card.real_freq_khz;
-  out.busWidth = s_mode1bit ? 1 : 4;   // how the host drives it, not what the card could do
+#if NOMAD_STORAGE_SPI
+  out.busWidth = 1;
+#else
+  out.busWidth = s_mode1bit ? 1 : 4;
+#endif
   out.sdhc = (s_card.ocr & SD_OCR_SDHC_CAP) != 0;
   out.uhs1 = s_card.is_uhs1;
   out.allocUnitKb = s_card.ssr.alloc_unit_kb;

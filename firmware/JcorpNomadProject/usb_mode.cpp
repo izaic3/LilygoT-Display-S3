@@ -58,19 +58,19 @@ static bool onStartStop(uint8_t power_condition, bool start, bool load_eject) {
 
 // USB mode entry points
 
-// 2026-11-27: The USB reader uses the same 1-bit SD bus as media mode.
+// The USB reader uses the same card transport and clock fallback as media mode.
 bool usb_setup() {
   Serial.println(">>> USB mode: mounting SD & starting MSC");
 
-  if (!NomadSD.setPins(NomadBoard::kSdClock, NomadBoard::kSdCommand, NomadBoard::kSdData0,
-                       NomadBoard::kUnusedPin, NomadBoard::kUnusedPin, NomadBoard::kUnusedPin)) {
-    return false;
+  // Mount raw sectors only. The computer handles the filesystem in USB mode.
+  bool cardReady = false;
+  for (const int khz : NomadBoard::kSdSpeedsKHz) {
+    if (NomadSD.beginRaw(true, khz)) {
+      cardReady = true;
+      break;
+    }
   }
-  // raw card init only: MSC shuttles sectors and the host interprets the filesystem, so
-  // USB mode works whatever format the card holds, and can never trigger a
-  // mount-failure auto-format like SD_MMC could
-  if (!NomadSD.beginRaw(true, SDMMC_FREQ_DEFAULT) &&
-      !NomadSD.beginRaw(true, NomadBoard::kSdFallbackKHz)) {
+  if (!cardReady) {
     Serial.println("ERROR: SD card init failed!");
     return false;
   }

@@ -17,6 +17,7 @@
 #define NOMAD_SD_H
 
 #include <FS.h>
+#include "NomadBoard.h"
 #include "sd_protocol_types.h"  // SDMMC_FREQ_DEFAULT / SDMMC_FREQ_HIGHSPEED
 
 // same enumerators SD_MMC's sd_defines.h provided, the sketch tests CARD_NONE
@@ -69,8 +70,10 @@ public:
   // size and last-write time in one open, for ETags. false if missing, unreadable or a folder
   bool fileStat64(const char *path, uint64_t &size, time_t &mtime);
 
-  // must be called before begin(), same signature as SD_MMC.setPins
+#if !NOMAD_STORAGE_SPI
+  // Override the board's SDMMC pins before begin(), if needed.
   bool setPins(int clk, int cmd, int d0, int d1, int d2, int d3);
+#endif
 
   // SD_MMC.begin-compatible signature so call sites compile untouched. mountpoint,
   // format_if_mount_failed and maxOpenFiles are accepted but ignored: SdFat has no
